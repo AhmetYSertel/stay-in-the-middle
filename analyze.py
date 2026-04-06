@@ -105,7 +105,7 @@ def _best_uab_lambda(df: pd.DataFrame, model: str, ctx_len: int) -> float:
         & (df["lambda_val"] >= 0)
     ]
     if sub.empty:
-        return 0.10  # sensible default in the effective range
+        return 0.01  # paper found lambda=0.01 optimal
     return sub.groupby("lambda_val")["accuracy"].mean().idxmax()
 
 

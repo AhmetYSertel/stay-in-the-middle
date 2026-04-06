@@ -261,6 +261,8 @@ PALETTE = {
     "uab_0.10":        "#2171B5",
     "uab_0.15":        "#084594",
     "uab_0.20":        "#D6604D",
+    "uab_0.50":        "#B2182B",
+    "uab_1.00":        "#67001F",
     "context_reorder": "#F4A582",
 }
 
@@ -268,19 +270,20 @@ PALETTE = {
 @dataclass
 class ExperimentConfig:
     # ── Models ──────────────────────────────────────────────────────────────────
+    # Paper uses Qwen2.5-7B-Instruct only. Llama requires licence acceptance.
     models: List[str] = field(default_factory=lambda: [
-        "meta-llama/Llama-3.1-8B-Instruct",
         "Qwen/Qwen2.5-7B-Instruct",
     ])
 
     # ── UAB lambdas ───────────────────────────────────────────────────────────
     #   λ = -1.0  →  vanilla (no intervention)
     #   λ = -2.0  →  context_reorder (gold doc always first)
-    #   λ ∈ [0.01, 0.20]  →  effective UAB range
-    #   (λ ≥ 0.5 makes attention too uniform → garbage output)
+    #   λ = 0.01  →  optimal (paper result)
+    #   λ ≥ 0.50  →  included for ablation (shows collapse)
     lambdas: List[float] = field(default_factory=lambda: [
         -1.0,   # vanilla
-        0.01, 0.05, 0.10, 0.15, 0.20,
+        0.01, 0.05, 0.10, 0.20,
+        0.50, 1.00,  # ablation: collapse demonstration
         -2.0,   # context_reorder
     ])
 
@@ -289,9 +292,9 @@ class ExperimentConfig:
         0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0,
     ])
     nih_context_lengths: List[int] = field(default_factory=lambda: [
-        2048, 4096, 8192, 16384, 32768,
+        2048, 4096, 8192,
     ])
-    nih_trials: int = 50
+    nih_trials: int = 10
 
     # ── Task 2: Multi-Needle ────────────────────────────────────────────────────
     multi_needle_count: int = 3

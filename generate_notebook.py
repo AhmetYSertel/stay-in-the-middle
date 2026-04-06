@@ -221,38 +221,37 @@ print("✅  Imports done.")
 cells.append(md("""\
 ## 6 · Configuration
 
-> **Süre rehberi — Batched-λ optimisasyonu ile (T4 GPU, Qwen 2.5-7B):**
+> **Sertel (2026) "Stay in the Middle" paper ayarları — Qwen2.5-7B-Instruct:**
 >
-> | Mod | Trial | Context | Forward pass | Tahmini süre |
-> |-----|-------|---------|--------------|--------------|
-> | `QUICK_TEST` | 2 | 2K–4K | ~22 | **~2 dak** |
-> | `COLAB_MODE` (varsayılan) | 10 | 2K–8K | ~242 | **~8–12 dak** |
-> | `PAPER_MODE` | 50 | 2K–32K | ~2.750 | **~1–1.5 saat (A100)** |
+> | Mod | Trial | Context | λ aralığı | Tahmini süre |
+> |-----|-------|---------|-----------|--------------|
+> | `QUICK_TEST` | 2 | 2K–4K | 0.01, 0.05 | **~2 dak** |
+> | `COLAB_MODE` (varsayılan) | 10 | 2K–8K | 0.01–0.20 | **~8–12 dak** |
+> | `PAPER_MODE` | 10 | 2K–8K | 0.01–1.00 (full ablation) | **~15–20 dak** |
 >
-> **λ aralığı:** `S'_ij = (1−λ)·S_ij + λ·max_k S_ik` formülünde λ=1 tüm score'ları
-> eşitler (softmax uniform → garbage output). Etkili aralık **λ ∈ [0.01, 0.20]** —
-> score gap'leri %1–20 daraltılır, model fokusunu korur.
+> **Optimal λ = 0.01** (paper bulgusu). λ ≥ 0.50 ablation için dahil — collapse gösterir.
 >
-> | λ | Gap koruması | Etki |
-> |---|---|---|
-> | 0.0 (vanilla) | 100% | Baseline — position bias mevcut |
-> | 0.05 | 95% | Hafif bias azaltma |
-> | 0.10 | 90% | Orta düzey flatten |
-> | 0.20 | 80% | Güçlü flatten — daha fazlası riskli |
+> | λ | Sonuç |
+> |---|---|
+> | 0.01 | **Optimal** — NIH +44.9%, NQ-RAG +11.6%, Multi-Needle +127.7% |
+> | 0.05 | Neredeyse aynı performans |
+> | 0.10 | Hâlâ etkili, hafif düşüş |
+> | 0.20 | Etkili aralığın sınırı |
+> | ≥ 0.50 | Collapse — generation failure |
 """))
 cells.append(code("""\
 # @title ⚙️ Experiment Configuration
 # @markdown ### Model & Hardware
 MODEL_LLAMA  = "meta-llama/Llama-3.1-8B-Instruct"   # @param {type:"string"}
 MODEL_QWEN   = "Qwen/Qwen2.5-7B-Instruct"            # @param {type:"string"}
-USE_LLAMA    = True    # @param {type:"boolean"}
+USE_LLAMA    = False   # @param {type:"boolean"}
 USE_QWEN     = True    # @param {type:"boolean"}
 USE_4BIT     = False   # @param {type:"boolean"}
 # @markdown ---
 # @markdown ### Run mode
-# @markdown - `QUICK_TEST`  — 2 trial, 2–4K ctx, λ∈{0.05,0.10}  (~2 dak)
+# @markdown - `QUICK_TEST`  — 2 trial, 2–4K ctx, λ∈{0.01,0.05}  (~2 dak)
 # @markdown - `COLAB_MODE`  — 10 trial, 2–8K ctx, λ∈{0.01–0.20}  (~8–12 dak) ← **varsayılan**
-# @markdown - `PAPER_MODE`  — 50 trial, 2–32K ctx, λ∈{0.01–0.20} dense  (~1–1.5 saat, A100)
+# @markdown - `PAPER_MODE`  — 10 trial, 2–8K ctx, λ∈{0.01–1.00} full ablation  (~15–20 dak)
 RUN_MODE = "COLAB_MODE"  # @param ["QUICK_TEST", "COLAB_MODE", "PAPER_MODE"]
 # @markdown ---
 # @markdown ### Tasks
@@ -269,12 +268,12 @@ if USE_QWEN:  MODELS_TO_RUN.append(MODEL_QWEN)
 @dataclass
 class ExperimentConfig:
     models: List[str]      = field(default_factory=list)
-    lambdas: List[float]   = field(default_factory=lambda: [-1.0, 0.01, 0.05, 0.10, 0.15, 0.20, -2.0])
+    lambdas: List[float]   = field(default_factory=lambda: [-1.0, 0.01, 0.05, 0.10, 0.20, 0.50, 1.00, -2.0])
     nih_positions: List[float] = field(default_factory=lambda:
         [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
     nih_context_lengths: List[int] = field(default_factory=lambda:
-        [2048, 4096, 8192, 16384, 32768])
-    nih_trials: int         = 50
+        [2048, 4096, 8192])
+    nih_trials: int         = 10
     multi_needle_count: int = 3
     nq_num_docs: int        = 20
     nq_max_samples: int     = 200
@@ -308,29 +307,25 @@ if RUN_MODE == "QUICK_TEST":
     cfg.nih_trials          = 2
     cfg.nih_context_lengths = [2048, 4096]
     cfg.nih_positions       = [0.0, 0.25, 0.5, 0.75, 1.0]
-    # λ sweep in the "gentle" range that preserves model quality
-    cfg.lambdas             = [-1.0, 0.05, 0.10, -2.0]
+    cfg.lambdas             = [-1.0, 0.01, 0.05, -2.0]
     cfg.nq_max_samples      = 5
     cfg.nq_num_docs         = 5
     cfg.latency_runs        = 2
 
 elif RUN_MODE == "COLAB_MODE":
-    # ── Batched-λ: all non-reorder lambdas in 1 pass → ~4–6 min per model ────
+    # ── Paper settings: 10 trial, 2–8K, λ∈{0.01–0.20} + reorder ────────────
     cfg.nih_trials          = 10
     cfg.nih_context_lengths = [2048, 4096, 8192]
-    # Fine-grained λ sweep in the effective range (0.01–0.20)
     cfg.lambdas             = [-1.0, 0.01, 0.05, 0.10, 0.20, -2.0]
     cfg.nq_max_samples      = 20
-    cfg.nq_num_docs         = 10    # 10 doc positions instead of 20
+    cfg.nq_num_docs         = 10
     cfg.latency_runs        = 5
 
 elif RUN_MODE == "PAPER_MODE":
-    # Full paper settings — needs A100 80GB or local multi-GPU
-    # Dense λ sweep in [0.01, 0.20] — the "useful" range where UAB helps
-    # without destroying model output (λ ≥ 0.5 makes attention too uniform)
-    cfg.nih_trials          = 50
-    cfg.nih_context_lengths = [2048, 4096, 8192, 16384, 32768]
-    cfg.lambdas             = [-1.0, 0.01, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20, -2.0]
+    # Full paper settings: 10 trial, 2–8K ctx, full λ ablation (incl. collapse)
+    cfg.nih_trials          = 10
+    cfg.nih_context_lengths = [2048, 4096, 8192]
+    cfg.lambdas             = [-1.0, 0.01, 0.05, 0.10, 0.20, 0.50, 1.00, -2.0]
     cfg.nq_max_samples      = 200
     cfg.nq_num_docs         = 20
     cfg.latency_runs        = 10
@@ -359,6 +354,8 @@ PALETTE = {
     "uab_0.10":        "#2171B5",
     "uab_0.15":        "#084594",
     "uab_0.20":        "#D6604D",
+    "uab_0.50":        "#B2182B",
+    "uab_1.00":        "#67001F",
     "context_reorder": "#F4A582",
 }
 
@@ -1615,7 +1612,7 @@ cells.append(code("""\
 # @title Figure 1 — U-Shape Accuracy Curve
 def _best_uab_lv(df, model, ctx):
     sub = df[(df["model"]==model)&(df["context_length"]==ctx)&(df["lambda_val"]>=0)]
-    if sub.empty: return 1.0
+    if sub.empty: return 0.01
     return sub.groupby("lambda_val")["accuracy"].mean().idxmax()
 
 def fig1_u_shape(df, task="needle"):
